@@ -1,0 +1,134 @@
+## Code Smells ( Solution : 1 )
+
+Below are several code smells I found in the codebase, each with the class/method, the kind of smell, why it's an issue, and a brief suggested fix.
+
+
+1) Location: `simplejavacalculator.UI` — method: `actionPerformed(ActionEvent e)` (and the `UI` class in general)
+
+    Smell: Long Method / God Object / Large Class
+    
+    Why it's a problem: `actionPerformed` is very long and handles many responsibilities: parsing input, routing button actions, updating the UI, and invoking calculator logic. The `UI` class also contains many UI component fields and procedural wiring. This makes the class hard to read, hard to test, and fragile to change (violates Single Responsibility Principle).
+
+    Suggested fix: Extract responsibilities: create a controller class to handle user actions, move calculation triggering and input parsing to small helper methods or a separate `CalculatorController`. Reduce the number of fields by grouping related buttons into small components or arrays and build helper methods to wire them.
+
+
+2) Location: `simplejavacalculator.Calculator` — methods: `calculateBiImpl()`, `calculateBi(...)`, `calculateMono(...)`
+
+    Smell: Conditional Complexity / Switch-Like if-chain / Violates Open/Closed
+
+    Why it's a problem: These methods contain long if-chains over enums to pick behavior. Every time a new operation is added the class must be edited; logic is spread among many conditionals which becomes error-prone and hard to unit-test in isolation.
+
+    Suggested fix: Replace the huge conditional chains with a more extensible design: use the enum to map to strategy objects or functions (for example, store a Map<BiOperatorModes, BiFunction<Double,Double,Double>> and Map<MonoOperatorModes, Function<Double,Double>> or implement an enum with an abstract method), or use switch expressions (Java 14+) to make intent clearer. Also centralize numeric validation (e.g., divide-by-zero checks) so behavior is consistent.
+
+
+3) Location: `simplejavacalculator.UI` — method: `actionPerformed(ActionEvent e)` and `parsetoBinary()`
+
+    Smell: Swallowed exceptions / Silent catch blocks
+
+    Why it's a problem: There is an empty catch for `NumberFormatException` when parsing the text area (the catch block does nothing). Also `parsetoBinary()` prints to `System.err` when parsing fails, instead of surfacing a friendly message in the UI. Swallowing exceptions hides errors and makes debugging difficult.
+
+    Suggested fix: At minimum, log or show user-friendly error messages (e.g., show a dialog or set the text area to an error message). Avoid empty catch blocks; handle exceptions explicitly or rethrow wrapped exceptions. Prefer a small utility method to parse input that returns Optional<Double> or throws a documented exception.
+
+
+4) Location: `simplejavacalculator.BufferedImageCustom` — method: `imageReturn()`
+
+    Smell: Resource leak / Missing try-with-resources
+
+    Why it's a problem: The method obtains an `InputStream` via `getResourceAsStream` but never closes it. This can leak resources. Also the class is package-private and named oddly.
+
+    Suggested fix: Use try-with-resources to guarantee the `InputStream` is closed. Consider renaming the class to something like `ImageLoader` and make the method static or move to a utility if appropriate.
+
+
+5) Location: `simplejavacalculator.Calculator` — choice of numeric handling
+
+    Smell: Fragile floating-point comparisons and inconsistent units
+
+    Why it's a problem: The `Calculator` methods mix degree-based trig conversions with callers that occasionally pass radians (see unit confusion in tests vs UI) and use modulus operations on `double` (e.g., `num % 180 == 0`). Floating-point equality and modulus on doubles is fragile and may produce surprising results.
+
+    Suggested fix: Adopt a consistent unit convention (document whether trig inputs are degrees or radians). Avoid equality / modulus checks on doubles — use a tolerance for equality. Document behavior and validate inputs.
+
+                            ============================================================================================
+
+## Violated_Design_Pattern and Refactor Summary ( Solution : 2)
+
+This file documents the automated refactors and additions I made to the project during the review session.
+
+# What I changed
+
+1. Calculator (strategy via enums)
+   	File: `src/simplejavacalculator/Calculator.java`
+
+   	Problem: The calculator used long if/else chains to dispatch operations (conditional complexity). This made the code harder to extend and maintain.
+
+	Change: Replaced the conditional chains with enum-based strategies. Each `BiOperatorModes` and `MonoOperatorModes` enum constant now implements an `apply(...)` method containing the operation logic. The `calculateBiImpl()` and `calculateMono(...)` methods delegate to the enum strategies.
+	Benefit: Easier to add new operations (add a new enum constant), logic for each operation is colocated with its name, and the classes are simpler and easier to test.
+
+2. BufferedImage resource handling
+	File: `src/simplejavacalculator/BufferedImageCustom.java`
+
+	Problem: `getResourceAsStream` returned an `InputStream` that was not closed, which risks leaking resources.
+
+	Change: Use try-with-resources to ensure the `InputStream` is closed after reading the image.
+	Benefit: Prevents resource leaks and is robust across multiple invocations.
+
+3. Documentation file added
+	File: `Code_Smells.md` (already added earlier) — contains identified code smells and suggested fixes.
+	File: `Violated_Design_Pattern_And_Fixed.md` (this file) — summarizes the refactors and how to build/run tests.
+	File: `New_Feature.md` (I will add it later while adding new feature)  — Will Explain how i add new feature in this project.
+
+
+## Notes
+
+	I preserved existing behavior where possible. I did change `throw new Error()` to throw more informative exceptions (`IllegalStateException`) in the refactor paths; this is intended to be safer and clearer.
+
+	The UI still contains some smells (long method, silent exception catches). If you'd like, I can next extract a `CalculatorController` (move parse/dispatch logic out of `UI`) to follow MVC and make `UI` a pure view. That will make `UI` far easier to test.
+
+	I extracted a `CalculatorController` and moved the UI action handling into it so the project now follows a simple MVC separation:
+	- New file: `src/simplejavacalculator/CalculatorController.java` — handles button actions and delegates to `Calculator` and `UI`.
+	- `src/simplejavacalculator/UI.java` — no longer implements ActionListener; it exposes small helper methods (`setActionListener`, `appendText`, `getText`, `getCalculator`, `selectAllText`, `parsetoBinary`) to support the controller.
+	- `src/simplejavacalculator/SimpleJavaCalculator.java` — now creates the `CalculatorController` after initializing the UI.
+
+	This reduces the responsibilities of `UI` (view-only) and centralizes interaction logic in a controller.
+
+
+                                ==========================================================================================
+
+
+## New Feature: Calculation History (Observer) (Solution : 3)
+
+What I implemented
+
+    Feature: Calculation history collector and viewer.
+    - When the user performs binary/mono operations or resets the calculator, a textual record is stored.
+    - The UI has a new button labeled `Hist`. Pressing it shows the calculation history in the calculator display area.
+
+Design pattern used
+
+    Observer pattern (listen/notify): The `Calculator` acts as the subject and publishes calculation events. One or more listeners can register to receive calculation entries.
+
+    Why: Observer decouples the calculator (the model) from auxiliary concerns such as history logging and presentation. New listeners (e.g., file logger, remote telemetry) can be added without changing `Calculator` logic.
+
+Files changed / added
+
+    Changes in existing files:
+    `src/simplejavacalculator/Calculator.java`
+        - Added listener registration methods (`addCalculationListener`, `removeCalculationListener`) and notification calls when operations are performed (bi-ops, mono-ops, reset).
+
+    `src/simplejavacalculator/UI.java`
+        - Added a new `Hist` button to the UI and a `showText(String)` helper method to display arbitrary text in the UI text area.
+
+     `src/simplejavacalculator/CalculatorController.java`
+        - Registers a `CalculationHistory` listener with the `Calculator` and handles the `Hist` command to show history in the view.
+
+    New files added:
+        `src/simplejavacalculator/CalculationListener.java` — interface for listeners that want calculation entries.
+        `src/simplejavacalculator/CalculationHistory.java` — a simple in-memory collector implementing `CalculationListener`.
+
+How it works:
+
+1. The `CalculatorController` creates a `CalculationHistory` instance and registers it with the `Calculator`.
+2. When the user performs operations, `Calculator` builds a small textual entry (for example: `5.0 ADD 2.0 = 7.0` or `square(3.0) = 9.0`) and calls               `notifyListeners(...)`.
+3. The `CalculationHistory` receives the entry and stores it.
+4. When the user clicks the `Hist` button, the controller asks `CalculationHistory` for the collected entries and calls `ui.showText(historyString)` to display them.
+
+
